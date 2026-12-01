@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Catch the Fish — one prompt, one game</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #0b1026; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; width: 100vw; height: 100vh; object-fit: contain; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="game" width="1080" height="1920"></canvas>
+<script>
+(() => {
+  'use strict';
+  const cv = document.getElementById('game');
+  const ctx = cv.getContext('2d');
+  const W = 1080, H = 1920;
+
+  // ---- state ----
+  const S = {
+    mode: 'title',        // 'title' | 'playing' | 'over'
+    score: 0, lives: 3, combo: 0, bestCombo: 0,
+    level: 1, caught: 0, time: 0,
+    catX: W / 2, catVX: 0,
+    fishes: [], particles: [], stars: [],
+    keys: {}, flash: 0, shake: 0,
+  };
+  const GROUND_Y = 1700;
+  const CAT_Y = 1650;
+
+  for (let i = 0; i < 90; i++) {
+    S.stars.push({ x: Math.random() * W, y: Math.random() * 1100, r: Math.random() * 2.2 + 0.6, tw: Math.random() * 6.28 });
+  }
+
+  // ---- input ----
+  addEventListener('keydown', (e) => {
+    S.keys[e.key] = true;
+    if (e.key === ' ' || e.key === 'Enter') {
+      if (S.mode !== 'playing') startGame();
+      e.preventDefault();
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === ' ') e.preventDefault();
+  });
+  addEventListener('keyup', (e) => { S.keys[e.key] = false; });
+  const pointerMove = (clientX) => {
+    const r = cv.getBoundingClientRect();
+    const x = (clientX - r.left) / r.width * W;
+    S.catX = Math.max(90, Math.min(W - 90, x));
+  };
+  cv.addEventListener('pointerdown', (e) => {
+    if (S.mode !== 'playing') { startGame(); return; }
+    pointerMove(e.clientX);
+  });
+  cv.addEventListener('pointermove', (e) => { if (S.mode === 'playing') pointerMove(e.clientX); });
+
+  function startGame() {
+    S.mode = 'playing';
+    S.score = 0; S.lives = 3; S.combo = 0; S.bestCombo = 0;
+    S.level = 1; S.caught = 0; S.time = 0;
+    S.fishes = []; S.particles = [];
+    S.catX = W / 2;
+  }
+
+  function spawnFish() {
+    const golden = Math.random() < 0.12;
+    S.fishes.push({
+      x: 60 + Math.random() * (W - 120),
+      y: -60,
+      vy: (240 + S.level * 55 + Math.random() * 120) * (golden ? 1.35 : 1),
+      wob: Math.random() * 6.28,
+      golden,
+      size: golden ? 62 : 54,
+    });
+  }
+
+  function burst(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.283, sp = 120 + Math.random() * 320;
+      S.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 80, life: 0.55 + Math.random() * 0.3, color });
+    }
+  }
+
+  // ---- update ----
+  let last = performance.now();
+  let spawnT = 0;
+  function update(dt) {
+    S.time += dt;
+    if (S.mode !== 'playing') return;
+    S.level = Math.floor(S.caught / 10) + 1;
+
+    // cat movement
+    const speed = 780;
+    let dir = 0;
+    if (S.keys['ArrowLeft'] || S.keys['a'] || S.keys['A']) dir -= 1;
+    if (S.keys['ArrowRight'] || S.keys['d'] || S.keys['D']) dir += 1;
+    S.catVX = dir * speed;
+    S.catX = Math.max(90, Math.min(W - 90, S.catX + S.catVX * dt));
+
+    // spawn
+    spawnT -= dt;
+    if (spawnT <= 0) {
+      spawnFish();
+      spawnT = Math.max(0.32, 0.85 - S.level * 0.05) * (0.7 + Math.random() * 0.6);
+    }
+
+    // fishes
+    for (let i = S.fishes.length - 1; i >= 0; i--) {
+      const f = S.fishes[i];
+      f.y += f.vy * dt;
+      f.wob += dt * 4;
+      f.x += Math.sin(f.wob) * 30 * dt;
+      const catchY = CAT_Y - 40;
+      if (Math.abs(f.y - catchY) < 70 && Math.abs(f.x - S.catX) < 130) {
+        const pts = f.golden ? 5 : 1;
+        S.score += pts;
+        S.caught += 1;
+        S.combo += 1;
+        S.bestCombo = Math.max(S.bestCombo, S.combo);
+        burst(f.x, f.y, f.golden ? '#ffd54a' : '#5ec8ff', f.golden ? 22 : 12);
+        S.fishes.splice(i, 1);
+        continue;
+      }
+      if (f.y > GROUND_Y + 40) {
+        S.fishes.splice(i, 1);
+        if (!f.golden) {
+          S.lives -= 1;
+          S.combo = 0;
+          S.flash = 0.35;
+          S.shake = 14;
+          if (S.lives <= 0) {
+            S.mode = 'over';
+            burst(S.catX, CAT_Y - 60, '#ff5a5a', 30);
+          }
+        }
+      }
+    }
+
+    for (let i = S.particles.length - 1; i >= 0; i--) {
+      const p = S.particles[i];
+      p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 500 * dt; p.life -= dt;
+      if (p.life <= 0) S.particles.splice(i, 1);
+    }
+    if (S.flash > 0) S.flash -= dt;
+    if (S.shake > 0) S.shake -= dt * 30;
+  }
+
+  // ---- drawing ----
+  function drawFish(f) {
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    const s = f.size / 54;
+    ctx.scale(s, s);
+    ctx.fillStyle = f.golden ? '#ffd54a' : '#5ec8ff';
+    ctx.beginPath(); ctx.ellipse(0, 0, 34, 20, 0, 0, 6.283); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-28, 0); ctx.lineTo(-48, -16); ctx.lineTo(-48, 16); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#0b1026';
+    ctx.beginPath(); ctx.arc(16, -5, 4.5, 0, 6.283); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath(); ctx.arc(17.5, -6.5, 1.6, 0, 6.283); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawCat(x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    // tail
+    ctx.strokeStyle = '#ff9a3d'; ctx.lineWidth = 22; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-58, 30);
+    ctx.quadraticCurveTo(-120, 10, -105, -70 + Math.sin(S.time * 3) * 12);
+    ctx.stroke();
+    // body
+    ctx.fillStyle = '#ff9a3d';
+    ctx.beginPath(); ctx.ellipse(0, 30, 78, 62, 0, 0, 6.283); ctx.fill();
+    // stripes
+    ctx.fillStyle = '#e07f22';
+    for (const sx of [-42, -14, 14, 42]) { ctx.fillRect(sx - 6, -18, 12, 34); }
+    // head
+    ctx.fillStyle = '#ff9a3d';
+    ctx.beginPath(); ctx.arc(0, -58, 58, 0, 6.283); ctx.fill();
+    // ears
+    ctx.beginPath(); ctx.moveTo(-46, -92); ctx.lineTo(-58, -148); ctx.lineTo(-12, -108); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(46, -92); ctx.lineTo(58, -148); ctx.lineTo(12, -108); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ffb37a';
+    ctx.beginPath(); ctx.moveTo(-42, -98); ctx.lineTo(-50, -132); ctx.lineTo(-22, -106); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(42, -98); ctx.lineTo(50, -132); ctx.lineTo(22, -106); ctx.closePath(); ctx.fill();
+    // eyes
+    ctx.fillStyle = '#20242e';
+    ctx.beginPath(); ctx.arc(-22, -62, 8, 0, 6.283); ctx.fill();
+    ctx.beginPath(); ctx.arc(22, -62, 8, 0, 6.283); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(-19, -65, 2.6, 0, 6.283); ctx.fill();
+    ctx.beginPath(); ctx.arc(25, -65, 2.6, 0, 6.283); ctx.fill();
+    // nose + mouth
+    ctx.fillStyle = '#e2547a';
+    ctx.beginPath(); ctx.moveTo(-9, -38); ctx.lineTo(9, -38); ctx.lineTo(0, -28); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#20242e'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(0, -28, 14, 0.15 * 3.14, 0.85 * 3.14); ctx.stroke();
+    // whiskers
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 3;
+    for (const s of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(s * 48, -44); ctx.lineTo(s * 96, -56); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(s * 48, -34); ctx.lineTo(s * 96, -30); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function draw() {
+    ctx.save();
+    if (S.shake > 0) ctx.translate((Math.random() - 0.5) * S.shake, (Math.random() - 0.5) * S.shake);
+
+    // sky
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0b1026'); g.addColorStop(0.55, '#1b2a52'); g.addColorStop(1, '#274b73');
+    ctx.fillStyle = g; ctx.fillRect(-20, -20, W + 40, H + 40);
+
+    // moon
+    ctx.fillStyle = '#ffe9a8';
+    ctx.beginPath(); ctx.arc(880, 220, 90, 0, 6.283); ctx.fill();
+    ctx.fillStyle = '#f2d488';
+    ctx.beginPath(); ctx.arc(850, 200, 18, 0, 6.283); ctx.fill();
+    ctx.beginPath(); ctx.arc(905, 245, 12, 0, 6.283); ctx.fill();
+
+    // stars
+    for (const st of S.stars) {
+      ctx.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(S.time * 1.5 + st.tw));
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(st.x, st.y, st.r, 0, 6.283); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // ground
+    ctx.fillStyle = '#12233d'; ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y);
+    ctx.fillStyle = '#1d3a5f'; ctx.fillRect(0, GROUND_Y, W, 10);
+    ctx.fillStyle = 'rgba(94,200,255,0.25)';
+    for (let i = 0; i < 5; i++) {
+      const gx = ((S.time * 40 + i * 260) % (W + 120)) - 60;
+      ctx.fillRect(gx, GROUND_Y + 46, 90, 6);
+    }
+
+    // fishes
+    for (const f of S.fishes) drawFish(f);
+
+    // particles
+    for (const p of S.particles) {
+      ctx.globalAlpha = Math.max(0, p.life * 1.8);
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 7, 0, 6.283); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    drawCat(S.catX, CAT_Y);
+
+    // HUD
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillStyle = '#fff';
+    ctx.font = '800 64px system-ui, sans-serif';
+    ctx.fillText('SCORE ' + S.score, 44, 44);
+    ctx.font = '700 44px system-ui, sans-serif';
+    ctx.fillStyle = '#9fd8ff';
+    ctx.fillText('LEVEL ' + S.level, 44, 128);
+    if (S.combo >= 3) {
+      ctx.fillStyle = '#ffd54a';
+      ctx.font = '800 52px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('COMBO x' + S.combo, W - 44, 44);
+      ctx.textAlign = 'left';
+    }
+    // hearts
+    for (let i = 0; i < 3; i++) {
+      const hx = W - 90 - i * 96, hy = 150;
+      ctx.fillStyle = i < S.lives ? '#ff5a7a' : 'rgba(255,255,255,0.18)';
+      ctx.beginPath();
+      ctx.moveTo(hx, hy + 22);
+      ctx.bezierCurveTo(hx - 34, hy - 6, hx - 12, hy - 30, hx, hy - 12);
+      ctx.bezierCurveTo(hx + 12, hy - 30, hx + 34, hy - 6, hx, hy + 22);
+      ctx.fill();
+    }
+
+    // overlays
+    if (S.mode === 'title') {
+      ctx.fillStyle = 'rgba(5,8,20,0.55)'; ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd54a';
+      ctx.font = '900 120px system-ui, sans-serif';
+      ctx.fillText('CATCH THE', W / 2, 560);
+      ctx.fillText('FISH!', W / 2, 690);
+      ctx.fillStyle = '#fff';
+      ctx.font = '600 46px system-ui, sans-serif';
+      ctx.fillText('A hungry cat. Falling fish.', W / 2, 900);
+      ctx.fillText('Move with  ←  →  or drag.', W / 2, 970);
+      ctx.fillStyle = '#5ec8ff';
+      ctx.font = '800 56px system-ui, sans-serif';
+      const blink = 0.55 + 0.45 * Math.sin(S.time * 4);
+      ctx.globalAlpha = blink;
+      ctx.fillText('▶  TAP OR PRESS SPACE', W / 2, 1150);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.font = '500 36px system-ui, sans-serif';
+      ctx.fillText('Built by an AI agent from ONE prompt', W / 2, 1300);
+      ctx.textAlign = 'left';
+    }
+    if (S.mode === 'over') {
+      ctx.fillStyle = 'rgba(5,8,20,0.6)'; ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff5a7a';
+      ctx.font = '900 130px system-ui, sans-serif';
+      ctx.fillText('GAME OVER', W / 2, 620);
+      ctx.fillStyle = '#fff';
+      ctx.font = '800 72px system-ui, sans-serif';
+      ctx.fillText('SCORE  ' + S.score, W / 2, 820);
+      ctx.font = '600 46px system-ui, sans-serif';
+      ctx.fillStyle = '#ffd54a';
+      ctx.fillText('Best combo x' + S.bestCombo + '  ·  Level ' + S.level, W / 2, 940);
+      ctx.fillStyle = '#5ec8ff';
+      ctx.font = '800 56px system-ui, sans-serif';
+      const blink = 0.55 + 0.45 * Math.sin(S.time * 4);
+      ctx.globalAlpha = blink;
+      ctx.fillText('▶  PLAY AGAIN — SPACE', W / 2, 1100);
+      ctx.globalAlpha = 1;
+      ctx.textAlign = 'left';
+    }
+
+    // red flash on life lost
+    if (S.flash > 0) {
+      ctx.fillStyle = 'rgba(255,40,60,' + (S.flash * 0.7) + ')';
+      ctx.fillRect(0, 0, W, H);
+    }
+    ctx.restore();
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (!S.manual) update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // state for the recording driver (reads only)
+  window.__game = {
+    state: () => ({
+      mode: S.mode, score: S.score, lives: S.lives,
+      catX: S.catX, level: S.level, combo: S.combo, time: S.time,
+      fishes: S.fishes.map((f) => ({ x: f.x, y: f.y, vy: f.vy, golden: f.golden })),
+    }),
+    start: startGame,
+    // deterministic recording: freeze the rAF loop's updates, then advance
+    // the game by an exact dt per captured frame.
+    setManual: (v) => { S.manual = !!v; },
+    step: (dt) => { update(dt); draw(); },
+  };
+})();
+</script>
+</body>
+</html>
